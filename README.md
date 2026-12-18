@@ -34,8 +34,9 @@ Never commit or send private keys or service-account JSON in chat.
 ## Apache VM runner requirement
 
 `192.168.1.10` is a private-network address. A GitHub-hosted runner cannot
-reach it directly. Register a Linux self-hosted GitHub Actions runner on a machine that can reach
-the VM.
+reach it directly. Use the existing self-hosted GitHub Actions runner only when it is online and
+has Bash, SSH/SCP, `tar`, `curl`, and network access to the VM. Otherwise,
+register a runner on a machine in the VM's network.
 The VM account must have non-interactive `sudo` access for the Apache
 deployment directory and service checks.
 
