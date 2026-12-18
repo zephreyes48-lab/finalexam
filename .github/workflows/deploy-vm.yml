@@ -1,19 +1,68 @@
-name: Deploy to Proxmox VM
+name: Deploy Student05 to Apache VM
 
 on:
   push:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   deploy-vm:
-    runs-on: self-hosted
-
+    runs-on: [self-hosted, linux]
     steps:
-      - name: Checkout repository code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Deploy files to Proxmox VM
+      - name: Validate deployment secrets
+        shell: bash
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_SSH_PRIVATE_KEY: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
         run: |
-          mkdir -p /home/jreyes/deployed-app
-          cp -r . /home/jreyes/deployed-app/
+          set -Eeuo pipefail
+          : "${VM_HOST:?Add the VM_HOST Actions secret}"
+          : "${VM_USER:?Add the VM_USER Actions secret}"
+          : "${VM_SSH_PRIVATE_KEY:?Add the VM_SSH_PRIVATE_KEY Actions secret}"
+          : "${VM_KNOWN_HOSTS:?Add the verified VM_KNOWN_HOSTS Actions secret}"
+
+      - name: Deploy site and verify Apache
+        shell: bash
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_SSH_PORT: ${{ secrets.VM_SSH_PORT }}
+          VM_SSH_PRIVATE_KEY: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
+        run: |
+          set -Eeuo pipefail
+
+          ssh_dir="$RUNNER_TEMP/student05-ssh"
+          key_file="$ssh_dir/id_ed25519"
+          archive="$RUNNER_TEMP/student05-${GITHUB_SHA}.tar.gz"
+          archive_name="student05-${GITHUB_SHA}.tar.gz"
+          ssh_port="${VM_SSH_PORT:-22}"
+
+          install -d -m 700 "$ssh_dir"
+          printf '%s\n' "$VM_SSH_PRIVATE_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          printf '%s\n' "$VM_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/known_hosts"
+
+          ssh_opts=(-i "$key_file" -p "$ssh_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts")
+          ssh "${ssh_opts[@]}" "$VM_USER@$VM_HOST" \
+            'sudo -n true && sudo -n systemctl is-active --quiet apache2'
+
+          tar -czf "$archive" -C public .
+          scp -i "$key_file" -P "$ssh_port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts" \
+            "$archive" "$VM_USER@$VM_HOST:/tmp/$archive_name"
+
+          ssh "${ssh_opts[@]}" "$VM_USER@$VM_HOST" \
+            "sudo -n install -d -o root -g www-data -m 0755 /var/www/html/student05 && sudo -n tar -xzf /tmp/$archive_name -C /var/www/html/student05 && sudo -n chown -R root:www-data /var/www/html/student05 && sudo -n find /var/www/html/student05 -type d -exec chmod 755 {} + && sudo -n find /var/www/html/student05 -type f -exec chmod 644 {} + && rm -f /tmp/$archive_name && sudo -n systemctl is-active --quiet apache2"
+
+          curl --fail --silent --show-error "http://$VM_HOST/student05/" |
+            grep -q "Welcome to Student05"
